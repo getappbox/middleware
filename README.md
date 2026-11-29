@@ -127,7 +127,7 @@ All configuration is environment variables, loaded from `.env.<environment>` and
 | `DROPBOX_TOKEN_CACHE_TTL_SECONDS` | How long a verified Dropbox token stays cached | `600` |
 | `MAILGUN_API_KEY` / `MAILGUN_DOMAIN` / `MAILGUN_FROM` | Build-email delivery | - |
 | `YOURLS_API_URL` / `YOURLS_SIGNATURE_SECRET` | Short-link backend | - |
-| `SHORTLINK_TARGET_BASE` | Installer page the short link points at | - |
+| `SHORTLINK_TARGET_BASE` | Installer page the short link points at. S3 targets must match it, so production uses `https://web.getappbox.com` | - |
 | `CORS_PROXY_ALLOWED_HOSTS` | Host suffixes `/cors?url=` may proxy to | `dropbox.com,dropboxusercontent.com,getappbox.com` |
 | `PROXY_MAX_BODY_BYTES` | Max bytes buffered from one proxied response | `4194304` (4 MiB) |
 | `GITHUB_LATEST_RELEASE_URL` / `HOMEBREW_CASK_URL` | Update-check upstreams | - |
@@ -175,6 +175,12 @@ A missing `/api/v1` secret is logged by name at boot but is **not** fatal. The i
 | `/api/v1/mail/send` | 20 / min |
 | `/api/v1/notify` | 60 / min |
 | Install / appinfo / cors routes | 300 / min |
+
+### S3 publication links
+
+`POST /api/v1/shorten` also accepts `provider: "s3"` with `url` set to the complete install-page URL (`https://web.getappbox.com/?provider=s3&url=<encoded public HTTPS appinfo.json URL>`). The outer page must match `SHORTLINK_TARGET_BASE`; the inner metadata may use an AWS, Spaces or custom public domain. Unknown providers, duplicate parameters and credential-bearing or non-HTTPS sources are rejected before shortening. Requests still need the client token and the publisher's Dropbox bearer token. Omitting `provider` keeps the existing Dropbox request and target behavior.
+
+S3 responses also include `provider: "s3"`. Publishers accept a short URL only with that confirmation, so an older service that ignores the request's provider cannot return a Dropbox target for an S3 link. Dropbox responses keep their existing shape. The middleware never fetches or proxies S3 metadata, manifests or IPAs; the install page and SDK download them anonymously from storage. Deploy matching readers before enabling S3 publishing.
 
 ---
 
