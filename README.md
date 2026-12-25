@@ -67,7 +67,7 @@ docker build -t middleware:latest .
 docker run -d --name middleware --env-file .env -p 8080:8080 middleware:latest
 ```
 
-The image is a two-stage build (Go 1.27.3 builder → `scratch` runtime, statically linked executable), runs as the non-root user `65532:65532`, and ships a `HEALTHCHECK` that probes the HTTP server:
+The image is a two-stage build (Go 1.27.5 builder → `scratch` runtime, statically linked executable), runs as the non-root user `65532:65532`, and ships a `HEALTHCHECK` that probes the HTTP server:
 
 ```bash
 docker inspect --format '{{.State.Health.Status}}' middleware

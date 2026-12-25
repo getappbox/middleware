@@ -140,7 +140,7 @@ resolve_go() {
     fi
 
     if [ -z "$candidate" ]; then
-        die "Go is required for unit and integration tests. Install Go 1.27.3 or later:
+        die "Go is required for unit and integration tests. Install Go 1.27.5 or later:
   macOS with Homebrew: brew install go
   Other installations: https://go.dev/doc/install
 Then rerun ./Scripts/test.sh unit, or select an existing compiler:
