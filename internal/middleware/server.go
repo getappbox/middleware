@@ -1,9 +1,11 @@
 package middleware
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -27,8 +30,13 @@ type Server struct {
 	authToken     string
 	authMu        sync.Mutex
 	authFlights   map[[32]byte]*verificationFlight
+	authQueue     map[string]int
+	authFreed     chan struct{}
 	tokens        *tokenStore
 	rates         rateStore
+	recipients    recipientStore
+	mailOrigins   []string
+	shortOrigin   atomic.Pointer[string]
 	updateMu      sync.Mutex
 	update        *latestVersion
 	updateExpires time.Time
@@ -46,7 +54,11 @@ func New(config Config, client HTTPClient) *Server {
 		}
 		client = &http.Client{Transport: transport, Timeout: 40 * time.Second, CheckRedirect: checkRedirect}
 	}
-	return &Server{config: config, client: client, now: time.Now, authToken: rand.Text(), tokens: newTokenStore(), authFlights: make(map[[32]byte]*verificationFlight)}
+	return &Server{
+		config: config, client: client, now: time.Now, authToken: rand.Text(), tokens: newTokenStore(),
+		authFlights: make(map[[32]byte]*verificationFlight), authQueue: make(map[string]int), authFreed: make(chan struct{}),
+		mailOrigins: mailOrigins(config),
+	}
 }
 
 type apiError struct {
@@ -56,6 +68,15 @@ type apiError struct {
 }
 
 func (e apiError) Error() string { return e.message }
+
+type retryError struct {
+	apiError
+	seconds int
+}
+
+func tooManyRequests(message string, seconds int) error {
+	return retryError{apiError{429, "rate_limited", message}, seconds}
+}
 
 type legacyError struct {
 	status int
@@ -77,9 +98,13 @@ func writeJSON(w http.ResponseWriter, status int, value any) {
 }
 
 func writeError(w http.ResponseWriter, err error) {
+	var retry retryError
 	var api apiError
 	var legacy legacyError
 	switch {
+	case errors.As(err, &retry):
+		w.Header().Set("Retry-After", strconv.Itoa(retry.seconds))
+		writeError(w, retry.apiError)
 	case errors.As(err, &api):
 		writeJSON(w, api.status, map[string]any{"error": map[string]string{"code": api.code, "message": api.message}})
 	case errors.As(err, &legacy):
@@ -141,10 +166,12 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if dropbox {
-		if err := s.authenticate(r); err != nil {
+		publisher, err := s.authenticate(r)
+		if err != nil {
 			writeError(w, err)
 			return
 		}
+		r = r.WithContext(context.WithValue(r.Context(), publisherKey{}, publisher))
 	}
 	if s.rateLimit(w, r, bucket, limit) {
 		return
@@ -159,29 +186,43 @@ type headWriter struct{ http.ResponseWriter }
 func (w headWriter) Write(p []byte) (int, error) { return len(p), nil }
 
 func (s *Server) rateLimit(w http.ResponseWriter, r *http.Request, bucket string, limit int) bool {
-	if retry := s.rates.register(bucket+":"+clientIP(r, s.config.TrustedProxyCount, s.config.TrustedProxyCIDRs...), limit, s.now()); retry > 0 {
-		w.Header().Set("Retry-After", strconv.Itoa(retry))
-		writeError(w, apiError{429, "rate_limited", "Too many requests. Try again later."})
+	if retry := s.rates.register(bucket+":"+s.rateClient(r, 64), limit, s.now()); retry > 0 {
+		writeError(w, tooManyRequests("Too many requests. Try again later.", retry))
 		return true
 	}
 	return false
 }
 
-func (s *Server) authenticate(r *http.Request) error {
+func (s *Server) rateClient(r *http.Request, bits int) string {
+	return rateAddress(clientIP(r, s.config.TrustedProxyCount, s.config.TrustedProxyCIDRs...), bits)
+}
+
+type publisherKey struct{}
+
+// authenticate returns the caller's Dropbox account.
+func (s *Server) authenticate(r *http.Request) (string, error) {
 	parts := strings.FieldsFunc(r.Header.Get("Authorization"), func(r rune) bool { return r == ' ' })
 	if len(parts) != 2 || !strings.EqualFold(parts[0], "bearer") {
-		return apiError{401, "missing_dropbox_token", "A Dropbox access token is required."}
+		return "", apiError{401, "missing_dropbox_token", "A Dropbox access token is required."}
 	}
 	token := parts[1]
 	digest := sha256.Sum256([]byte(token))
-	verdict, err := s.verifiedToken(r.Context(), token, digest)
+	if _, cached := s.tokens.get(digest, s.now()); !cached {
+		bufferBody(r)
+	}
+	// One connection often has a whole /48, enough /64 networks to fill the verifier.
+	client := s.rateClient(r, 48)
+	verdict, err := s.verifiedToken(context.WithValue(r.Context(), verifierClientKey{}, client), token, digest)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if !verdict.verified {
-		return apiError{401, "invalid_dropbox_token", "The Dropbox token was rejected."}
+		return "", apiError{401, "invalid_dropbox_token", "The Dropbox token was rejected."}
 	}
-	return nil
+	if verdict.accountID == "unknown" {
+		return hex.EncodeToString(digest[:]), nil
+	}
+	return verdict.accountID, nil
 }
 
 func (s *Server) fetch(request *http.Request, maxBytes int64) (response *http.Response, body []byte, err error) {

@@ -16,6 +16,8 @@ type Config struct {
 	MailgunAPIKey          string
 	MailgunDomain          string
 	MailgunFrom            string
+	MailLinkHosts          []string
+	MailRecipientsPerDay   int
 	YOURLSAPIURL           string
 	YOURLSSignatureSecret  string
 	ShortlinkTargetBase    string
@@ -65,6 +67,8 @@ func ConfigFromEnvironment() Config {
 		MailgunAPIKey:          os.Getenv("MAILGUN_API_KEY"),
 		MailgunDomain:          get("MAILGUN_DOMAIN", "mail.getappbox.com"),
 		MailgunFrom:            get("MAILGUN_FROM", "AppBox Build <build@getappbox.com>"),
+		MailLinkHosts:          hosts("MAIL_LINK_ALLOWED_HOSTS", ""),
+		MailRecipientsPerDay:   integer("MAIL_RECIPIENTS_PER_DAY", 5000),
 		YOURLSAPIURL:           get("YOURLS_API_URL", "https://appbox.me/yourls-api.php"),
 		YOURLSSignatureSecret:  os.Getenv("YOURLS_SIGNATURE_SECRET"),
 		ShortlinkTargetBase:    get("SHORTLINK_TARGET_BASE", "https://web.getappbox.com"),

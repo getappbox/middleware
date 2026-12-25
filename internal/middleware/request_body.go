@@ -18,6 +18,28 @@ import (
 
 const requestBodyLimit = 16 * 1024
 
+type failingReader struct{ err error }
+
+func (r failingReader) Read([]byte) (int, error) { return 0, r.err }
+
+// bufferBody reads a body before a longer wait, because Go notices only then that the caller left.
+// What the handler reads later stays the same.
+func bufferBody(r *http.Request) {
+	if r.Body == nil {
+		return
+	}
+	body := r.Body
+	data, err := io.ReadAll(io.LimitReader(body, requestBodyLimit+1))
+	var rest io.Reader = body
+	if err != nil {
+		rest = failingReader{err}
+	}
+	r.Body = struct {
+		io.Reader
+		io.Closer
+	}{io.MultiReader(bytes.NewReader(data), rest), body}
+}
+
 func decodeBody(w http.ResponseWriter, r *http.Request, target any, required []string, message string) error {
 	body, err := readRequestBody(w, r)
 	invalid := apiError{400, "invalid_body", message}

@@ -10,6 +10,8 @@ services:
       MAILGUN_API_KEY: "${MAILGUN_API_KEY-}"
       MAILGUN_DOMAIN: "${MAILGUN_DOMAIN-mail.example.com}"
       MAILGUN_FROM: "${MAILGUN_FROM-AppBox Build <build@example.com>}"
+      MAIL_LINK_ALLOWED_HOSTS: "${MAIL_LINK_ALLOWED_HOSTS-}"
+      MAIL_RECIPIENTS_PER_DAY: "${MAIL_RECIPIENTS_PER_DAY-5000}"
       YOURLS_API_URL: "${YOURLS_API_URL-https://link.example.com/yourls-api.php}"
       YOURLS_SIGNATURE_SECRET: "${YOURLS_SIGNATURE_SECRET-}"
       SHORTLINK_TARGET_BASE: "${SHORTLINK_TARGET_BASE-https://web.example.com}"

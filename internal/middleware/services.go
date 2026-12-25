@@ -65,6 +65,9 @@ func (s *Server) shorten(w http.ResponseWriter, r *http.Request) error {
 		}
 		_ = json.Unmarshal(data, &result)
 		if result.ShortURL != "" {
+			if origin := linkOrigin(result.ShortURL); origin != "" {
+				s.shortOrigin.Store(&origin)
+			}
 			payload := map[string]string{"shortURL": result.ShortURL}
 			if body.Provider != nil && *body.Provider == "s3" {
 				payload["provider"] = "s3"
@@ -95,6 +98,16 @@ func validEmail(address string) bool {
 	return !strings.ContainsFunc(address, unicode.IsSpace) && emailPattern.MatchString(address)
 }
 
+const maxMailField = 200
+
+func singleLine(value string) string {
+	value = strings.Join(strings.FieldsFunc(value, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }), " ")
+	if runes := []rune(value); len(runes) > maxMailField {
+		return string(runes[:maxMailField-1]) + "…"
+	}
+	return value
+}
+
 func (s *Server) mail(w http.ResponseWriter, r *http.Request) error {
 	var body mailRequest
 	if err := decodeBody(w, r, &body, []string{"name", "version", "build", "to", "installURL"}, "Expected JSON with name, version, build, to, installURL."); err != nil {
@@ -107,8 +120,28 @@ func (s *Server) mail(w http.ResponseWriter, r *http.Request) error {
 	if !valid {
 		return apiError{400, "invalid_recipients", "Provide 1–100 valid email addresses."}
 	}
+	if !s.validMailLink(body.InstallURL) {
+		return apiError{400, "invalid_url", "Expected an AppBox install link."}
+	}
+	for _, field := range []*string{&body.Name, &body.Version, &body.Build} {
+		if *field = singleLine(*field); strings.Contains(*field, "://") {
+			return apiError{400, "invalid_body", "The app name, version and build must not contain links."}
+		}
+	}
 	if s.config.MailgunAPIKey == "" {
 		return apiError{500, "misconfigured", "Mail is not configured."}
+	}
+	release := func() {}
+	if limit := s.config.MailRecipientsPerDay; limit > 0 {
+		recipients := recipientKeys(body.To)
+		if len(recipients) > limit {
+			return apiError{400, "invalid_recipients", fmt.Sprintf("Provide at most %d email addresses.", limit)}
+		}
+		publisher, _ := r.Context().Value(publisherKey{}).(string)
+		var retry int
+		if release, retry = s.recipients.reserve(publisher, recipients, limit, s.now()); retry > 0 {
+			return tooManyRequests("The daily limit for new email recipients is reached. Try again later.", retry)
+		}
 	}
 	form := url.Values{
 		"from": {s.config.MailgunFrom}, "to": {strings.Join(body.To, ",")},
@@ -116,15 +149,21 @@ func (s *Server) mail(w http.ResponseWriter, r *http.Request) error {
 	}
 	request, err := http.NewRequestWithContext(r.Context(), http.MethodPost, "https://api.mailgun.net/v3/"+s.config.MailgunDomain+"/messages", strings.NewReader(form.Encode()))
 	if err != nil {
+		release()
 		return apiError{502, "mail_provider_error", "Mail provider unreachable."}
 	}
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	request.SetBasicAuth("api", s.config.MailgunAPIKey)
 	response, data, err := s.fetch(request, 4*1024*1024)
 	if err != nil {
+		// Mailgun may have the mail already when the caller leaves, so it counts.
+		if r.Context().Err() == nil {
+			release()
+		}
 		return apiError{502, "mail_provider_error", "Mail provider unreachable."}
 	}
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		release()
 		return apiError{502, "mail_provider_error", fmt.Sprintf("Mail provider responded %d.", response.StatusCode)}
 	}
 	var result struct {

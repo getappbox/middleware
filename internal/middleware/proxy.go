@@ -6,6 +6,7 @@ import (
 	"mime"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -161,13 +162,16 @@ func (s *Server) legacy(w http.ResponseWriter, r *http.Request, route string) er
 		return err
 	}
 	headers := proxyHeaders(response.Header, len(body))
+	headers.Set("Content-Type", harmlessType(headers.Values("Content-Type")))
+	headers.Set("Content-Security-Policy", "default-src 'none'; sandbox")
+	headers.Set("X-Content-Type-Options", "nosniff")
 	if route != "cors" {
 		subject := "App info"
 		install := route == "install" || strings.HasPrefix(route, "install/")
 		if install {
 			subject = "Install manifest"
 		}
-		isHTML, err := validateDropboxResponse(headers, body, subject)
+		isHTML, err := validateDropboxResponse(response.Header, body, subject)
 		if err != nil {
 			return err
 		}
@@ -207,6 +211,38 @@ func proxyHeaders(upstream http.Header, count int) http.Header {
 	}
 	result.Set("Content-Length", strconv.Itoa(count))
 	return result
+}
+
+var dataTypes = []string{
+	"application/json", "application/octet-stream", "application/binary", "text/plain",
+	"image/png", "image/jpeg", "image/gif", "image/webp", "image/avif", "image/heic", "image/x-icon", "image/vnd.microsoft.icon",
+}
+
+// harmlessType keeps a proxied file from opening as a web page of this service. Only plain data
+// keeps its type. Text becomes plain text, and a browser downloads everything else.
+func harmlessType(values []string) string {
+	const download = "application/octet-stream"
+	if len(values) != 1 {
+		return download
+	}
+	mediaType, parameters, err := mime.ParseMediaType(values[0])
+	switch {
+	case err != nil:
+		return download
+	case slices.Contains(dataTypes, mediaType), strings.HasSuffix(mediaType, "+json"):
+	case strings.HasPrefix(mediaType, "text/"), mediaType == "application/xml", strings.HasSuffix(mediaType, "+xml"):
+		mediaType = "text/plain"
+		if parameters["charset"] == "" {
+			parameters["charset"] = "utf-8"
+		}
+	default:
+		return download
+	}
+	charset := map[string]string{}
+	if value := parameters["charset"]; value != "" {
+		charset["charset"] = value
+	}
+	return mime.FormatMediaType(mediaType, charset)
 }
 
 func validateDropboxResponse(headers http.Header, body []byte, subject string) (bool, error) {

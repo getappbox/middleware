@@ -81,7 +81,8 @@ func testConfig() Config {
 	return Config{
 		ClientToken: "test-client-token", DropboxAppKey: "test-app-key", DropboxTokenCacheTTL: 10 * time.Minute,
 		MailgunAPIKey: "test-mailgun-key", MailgunDomain: "mail.getappbox.com", MailgunFrom: "AppBox Build <build@getappbox.com>",
-		YOURLSAPIURL: "https://appbox.me/yourls-api.php", YOURLSSignatureSecret: "test-yourls-secret", ShortlinkTargetBase: "https://web.getappbox.com",
+		MailRecipientsPerDay: 5000,
+		YOURLSAPIURL:         "https://appbox.me/yourls-api.php", YOURLSSignatureSecret: "test-yourls-secret", ShortlinkTargetBase: "https://web.getappbox.com",
 		CORSProxyAllowedHosts: []string{"dropbox.com", "dropboxusercontent.com", "getappbox.com"}, ProxyMaxBodyBytes: 4 * 1024 * 1024,
 		GitHubLatestReleaseURL: "https://api.github.com/releases/latest", HomebrewCaskURL: "https://formulae.brew.sh/api/cask/appbox.json", UpdateCacheTTL: time.Hour,
 		NotifyAllowedHosts: []string{"hooks.slack.com", "office.com", "office365.com", "logic.azure.com", "powerplatform.com"}, TrustedProxyCount: 1,
@@ -594,10 +595,13 @@ func TestProxyResponseHeadersAndBody(t *testing.T) {
 			t.Error(name)
 		}
 	}
-	for _, name := range []string{"Set-Cookie", "Content-Security-Policy", "X-Dropbox-Request-Id", "X-Content-Type-Options"} {
+	for _, name := range []string{"Set-Cookie", "X-Dropbox-Request-Id"} {
 		if w.Header().Get(name) != "" {
 			t.Error(name)
 		}
+	}
+	if policy := w.Header().Values("Content-Security-Policy"); len(policy) != 1 || policy[0] != "default-src 'none'; sandbox" {
+		t.Error(policy)
 	}
 }
 

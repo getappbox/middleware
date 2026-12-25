@@ -128,6 +128,16 @@ func (s *rateStore) register(key string, limit int, now time.Time) int {
 	return 0
 }
 
+// release takes back one registration, unless its window has ended since.
+func (s *rateStore) release(key string, registered time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if entry, exists := s.windows[key]; exists && !entry.start.After(registered) {
+		entry.count = max(0, entry.count-1)
+		s.windows[key] = entry
+	}
+}
+
 func clientIP(r *http.Request, trustedProxyCount int, trustedProxyCIDRs ...string) string {
 	peer := r.RemoteAddr
 	if host, _, err := net.SplitHostPort(peer); err == nil {
@@ -152,6 +162,15 @@ func clientIP(r *http.Request, trustedProxyCount int, trustedProxyCIDRs ...strin
 		return peer
 	}
 	return "unknown"
+}
+
+// rateAddress groups IPv6 clients by network, because one client can use every address in it.
+func rateAddress(address string, bits int) string {
+	ip, err := netip.ParseAddr(address)
+	if err != nil || ip.Unmap().Is4() {
+		return address
+	}
+	return netip.PrefixFrom(ip.WithZone(""), bits).Masked().String()
 }
 
 func trustedProxyPeer(peer string, ranges []string) bool {

@@ -26,14 +26,14 @@ func TestBearerWhitespaceCompatibility(t *testing.T) {
 		})
 		r := httptest.NewRequest("GET", "/", nil)
 		r.Header.Set("Authorization", header)
-		if err := s.authenticate(r); err != nil {
+		if _, err := s.authenticate(r); err != nil {
 			t.Fatal(header, err)
 		}
 	}
 	for _, header := range []string{"Bearer token extra", "Bearer\ttoken", "Bearer"} {
 		r := httptest.NewRequest("GET", "/", nil)
 		r.Header.Set("Authorization", header)
-		if err := testServer(t, nil).authenticate(r); err == nil {
+		if _, err := testServer(t, nil).authenticate(r); err == nil {
 			t.Fatal(header)
 		}
 	}
